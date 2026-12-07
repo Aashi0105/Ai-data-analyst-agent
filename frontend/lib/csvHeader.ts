@@ -1,13 +1,23 @@
+export const HEADER_CHUNK_BYTES = 64 * 1024; // 64 KiB
+
+export interface CsvHeaderChunkResult {
+  headers: string[];
+  headerTooLong: boolean;
+}
+
 /**
- * Reads only the initial chunk (up to 8 KiB) of a CSV File to detect header columns.
+ * Reads only the initial chunk (up to 64 KiB) of a CSV File to detect header columns.
  * Strips UTF-8 BOM and parses RFC-4180 quoted headers and commas inside quotes.
+ * Flags when the first header record exceeds the chunk limit without terminating.
  */
 export async function extractCsvHeadersFromChunk(
   file: File,
-  chunkBytes: number = 8192
-): Promise<string[]> {
+  chunkBytes: number = HEADER_CHUNK_BYTES
+): Promise<CsvHeaderChunkResult> {
   const chunkText = await file.slice(0, chunkBytes).text();
-  return parseCsvHeaderLine(chunkText);
+  const { headers, terminated } = parseCsvHeaderRecord(chunkText);
+  const headerTooLong = file.size > chunkBytes && !terminated;
+  return { headers, headerTooLong };
 }
 
 /**
@@ -15,7 +25,11 @@ export async function extractCsvHeadersFromChunk(
  * double-quoted fields, escaped quotes (""), and commas inside quotes.
  */
 export function parseCsvHeaderLine(text: string): string[] {
-  if (!text) return [];
+  return parseCsvHeaderRecord(text).headers;
+}
+
+function parseCsvHeaderRecord(text: string): { headers: string[]; terminated: boolean } {
+  if (!text) return { headers: [], terminated: false };
 
   // Strip leading UTF-8 BOM if present
   const cleaned = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
@@ -23,6 +37,7 @@ export function parseCsvHeaderLine(text: string): string[] {
   const headers: string[] = [];
   let current = "";
   let inQuotes = false;
+  let terminated = false;
 
   for (let i = 0; i < cleaned.length; i += 1) {
     const ch = cleaned[i];
@@ -47,6 +62,7 @@ export function parseCsvHeaderLine(text: string): string[] {
       headers.push(current.trim());
       current = "";
     } else if (ch === "\r" || ch === "\n") {
+      terminated = true;
       break;
     } else {
       current += ch;
@@ -54,5 +70,8 @@ export function parseCsvHeaderLine(text: string): string[] {
   }
 
   headers.push(current.trim());
-  return headers.filter((col) => col.length > 0);
+  return {
+    headers: headers.filter((col) => col.length > 0),
+    terminated,
+  };
 }

@@ -155,6 +155,7 @@ export const ProcessMiningWorkspace: React.FC = () => {
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [detectedHeaders, setDetectedHeaders] = useState<string[]>([]);
+  const [headerTooLong, setHeaderTooLong] = useState(false);
   const [mapping, setMapping] = useState<ProcessColumnMapping>({
     case_id: "",
     activity: "",
@@ -183,12 +184,23 @@ export const ProcessMiningWorkspace: React.FC = () => {
     }
 
     setErrorMessage(null);
+    setHeaderTooLong(false);
     setResult(null);
     setSelectedFile(file);
     setIsSyntheticSample(synthetic);
 
     try {
-      const headers = await extractCsvHeadersFromChunk(file);
+      const { headers, headerTooLong: isTooLong } = await extractCsvHeadersFromChunk(file);
+      if (isTooLong) {
+        setHeaderTooLong(true);
+        setDetectedHeaders([]);
+        setMapping({ case_id: "", activity: "", timestamp: "" });
+        setErrorMessage(
+          "The CSV header line is longer than the 64 KB preview chunk and could not be fully read to detect columns."
+        );
+        return;
+      }
+
       setDetectedHeaders(headers);
       if (headers.length > 0) {
         setMapping(inferDistinctMappings(headers));
@@ -196,8 +208,10 @@ export const ProcessMiningWorkspace: React.FC = () => {
         setMapping({ case_id: "", activity: "", timestamp: "" });
       }
     } catch {
+      setHeaderTooLong(false);
       setDetectedHeaders([]);
       setMapping({ case_id: "", activity: "", timestamp: "" });
+      setErrorMessage("Failed to read header columns from the selected CSV file.");
     }
   };
 
@@ -411,7 +425,7 @@ export const ProcessMiningWorkspace: React.FC = () => {
           </div>
 
           <span className="text-[11px] text-charcoal-subtle">
-            Only the first 8 KB is read locally to detect header columns.
+            Only the first 64 KB is read locally to detect header columns.
           </span>
         </div>
 
@@ -438,7 +452,9 @@ export const ProcessMiningWorkspace: React.FC = () => {
 
             {detectedHeaders.length === 0 && (
               <p className="text-xs text-amber-800">
-                No CSV header columns were detected in the first 8 KB of this file.
+                {headerTooLong
+                  ? "The CSV header row exceeds 64 KB, so column headers could not be detected locally."
+                  : "No CSV header columns were detected in the first 64 KB of this file."}
               </p>
             )}
 
