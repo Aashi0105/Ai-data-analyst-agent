@@ -23,7 +23,8 @@ if WORKSPACE_ROOT not in sys.path:
 
 import re
 import logging
-from fastapi import FastAPI, Request, UploadFile, File, HTTPException
+from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -38,6 +39,7 @@ from explanation import AnswerExplanation, explain_answer
 from overview import DatasetOverview, generate_dataset_overview
 from agent import DataAnalystAgent
 from backend.examples import get_examples
+from process_mining import analyze_process, generate_process_insights, ProcessMiningValidationError
 try:
     import backend.metrics as metrics_mod
     from backend.metrics import log_event
@@ -182,6 +184,55 @@ class AnalyzeResponse(BaseModel):
     result: Optional[Any] = None
     chart: Optional[Any] = None
     session_limit_reached: Optional[bool] = None
+
+
+class ProcessVariant(BaseModel):
+    variant: List[str]
+    path: str
+    case_count: int
+    percentage: float
+
+
+class CaseDurationStats(BaseModel):
+    average: float
+    median: float
+
+
+class ProcessTransition(BaseModel):
+    source: str
+    target: str
+    avg_waiting_seconds: float
+    frequency: int
+
+
+class ProcessReworkItem(BaseModel):
+    activity: str
+    affected_cases: int
+
+
+class ProcessRecommendation(BaseModel):
+    action: str
+    metric_basis: str
+
+
+class ProcessMiningInsights(BaseModel):
+    available: bool
+    status: str  # "available" | "unavailable"
+    message: Optional[str] = None
+    summary: Optional[str] = None
+    recommendations: List[ProcessRecommendation] = Field(default_factory=list)
+    validation_errors: List[str] = Field(default_factory=list)
+
+
+class ProcessMiningAnalyzeResponse(BaseModel):
+    total_cases: int
+    total_events: int
+    top_variants: List[ProcessVariant]
+    case_duration_seconds: CaseDurationStats
+    transitions: List[ProcessTransition]
+    top_bottlenecks: List[ProcessTransition]
+    rework: List[ProcessReworkItem]
+    insights: ProcessMiningInsights
 
 
 # ============================================================================
@@ -937,3 +988,105 @@ def analyze_data(request: AnalyzeRequest) -> Any:
             status_code=404,
             detail=f"Dataset '{request.dataset_id}' not found. Please upload a CSV first."
         )
+
+
+# ============================================================================
+# Process Mining Endpoint & Helpers
+# ============================================================================
+async def _read_and_load_process_mining_csv(request: Request, file: UploadFile) -> pd.DataFrame:
+    """
+    Validates extension, enforces bounded 25 MiB streaming upload limit,
+    and parses an uploaded CSV into a pandas DataFrame for process mining.
+    Always raises HTTP 4xx on invalid or malformed client input.
+    """
+    if not file.filename or not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Only CSV files (.csv) are currently supported.")
+
+    multipart_overhead_allowance = 64 * 1024  # 64 KiB allowance for multipart form framing
+    content_length_header = request.headers.get("content-length")
+    if content_length_header and content_length_header.isdigit():
+        if int(content_length_header) > (MAX_UPLOAD_SIZE_BYTES + multipart_overhead_allowance):
+            raise HTTPException(
+                status_code=413,
+                detail=f"File size exceeds the maximum allowed limit of {MAX_UPLOAD_SIZE_MB} MiB."
+            )
+
+    buffer = io.BytesIO()
+    total_bytes = 0
+
+    try:
+        while True:
+            chunk = await file.read(UPLOAD_CHUNK_SIZE_BYTES)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > MAX_UPLOAD_SIZE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File size exceeds the maximum allowed limit of {MAX_UPLOAD_SIZE_MB} MiB."
+                )
+            buffer.write(chunk)
+
+        buffer.seek(0)
+        return await run_in_threadpool(load_csv, buffer)
+    except HTTPException:
+        raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to process CSV: {str(e)}")
+    finally:
+        buffer.close()
+        await file.close()
+
+
+@app.post("/process-mining/analyze", response_model=ProcessMiningAnalyzeResponse)
+async def analyze_process_mining(
+    request: Request,
+    file: UploadFile = File(...),
+    case_id: Optional[str] = Form(default=None),
+    activity: Optional[str] = Form(default=None),
+    timestamp: Optional[str] = Form(default=None),
+) -> ProcessMiningAnalyzeResponse:
+    """
+    Statelessly analyzes an uploaded CSV event log using PM4Py process mining.
+    Accepts optional multipart form column-name mappings for case_id, activity, and timestamp.
+    """
+    df = await _read_and_load_process_mining_csv(request, file)
+
+    resolved_case_col = case_id.strip() if case_id and case_id.strip() else "case_id"
+    resolved_activity_col = activity.strip() if activity and activity.strip() else "activity"
+    resolved_timestamp_col = timestamp.strip() if timestamp and timestamp.strip() else "timestamp"
+
+    if len({resolved_case_col, resolved_activity_col, resolved_timestamp_col}) < 3:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Column mappings must be distinct: case_id, activity, and timestamp "
+                "cannot map to the same column."
+            ),
+        )
+
+    missing_cols = [
+        col for col in (resolved_case_col, resolved_activity_col, resolved_timestamp_col)
+        if col not in df.columns
+    ]
+    if missing_cols:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Missing required column(s): {', '.join(missing_cols)}.",
+        )
+
+    mapped_df = pd.DataFrame({
+        "case_id": df[resolved_case_col],
+        "activity": df[resolved_activity_col],
+        "timestamp": df[resolved_timestamp_col],
+    })
+
+    try:
+        metrics = await run_in_threadpool(analyze_process, mapped_df)
+    except (ProcessMiningValidationError, ValueError) as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    insights = await run_in_threadpool(generate_process_insights, metrics)
+    return ProcessMiningAnalyzeResponse(**metrics, insights=insights)
