@@ -81,31 +81,19 @@ function formatFoundColumns(headers: string[], maxVisible: number = 20): string 
   return `${shown}, and ${remaining} more`;
 }
 
+function normalizeHeaderKey(header: string): string {
+  return header.trim().toLowerCase().replace(/[\s-]+/g, "_");
+}
+
 function pickMatchingHeader(
   headers: string[],
-  aliases: string[],
+  exactNames: string[],
   usedColumns: Set<string>
 ): string {
-  // Pass 1: exact case-insensitive match against aliases
-  for (const alias of aliases) {
+  for (const target of exactNames) {
     const match = headers.find(
-      (h) => !usedColumns.has(h) && h.trim().toLowerCase() === alias
+      (h) => !usedColumns.has(h) && normalizeHeaderKey(h) === target
     );
-    if (match) {
-      usedColumns.add(match);
-      return match;
-    }
-  }
-
-  // Pass 2: token or clear keyword match (avoids partial false positives like "valid" -> "id")
-  for (const alias of aliases) {
-    const match = headers.find((h) => {
-      if (usedColumns.has(h)) return false;
-      const lower = h.trim().toLowerCase();
-      const tokens = lower.split(/[^a-z0-9]+/).filter(Boolean);
-      if (tokens.includes(alias)) return true;
-      return alias.length >= 4 && lower.includes(alias);
-    });
     if (match) {
       usedColumns.add(match);
       return match;
@@ -118,9 +106,21 @@ function pickMatchingHeader(
 function inferDistinctMappings(headers: string[]): ProcessColumnMapping {
   const used = new Set<string>();
   return {
-    case_id: pickMatchingHeader(headers, ["case_id", "case", "order_id", "id"], used),
-    activity: pickMatchingHeader(headers, ["activity", "event", "step", "status", "task"], used),
-    timestamp: pickMatchingHeader(headers, ["timestamp", "time", "date", "datetime"], used),
+    case_id: pickMatchingHeader(
+      headers,
+      ["case_id", "caseid", "case", "order_id", "orderid", "trace_id"],
+      used
+    ),
+    activity: pickMatchingHeader(
+      headers,
+      ["activity", "event", "event_name", "step", "task", "action"],
+      used
+    ),
+    timestamp: pickMatchingHeader(
+      headers,
+      ["timestamp", "time", "datetime", "event_time", "date_time", "start_time"],
+      used
+    ),
   };
 }
 
