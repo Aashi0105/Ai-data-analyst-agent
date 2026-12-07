@@ -57,7 +57,7 @@ Maya is an operations lead who makes daily decisions with spreadsheets, but she 
 | Metric | Target | Measured |
 | :--- | :--- | :--- |
 | **Time to first chart (sample dataset)** | < 10s | 131ms |
-| **Test suite coverage** | > 400 tests | 420 passing |
+| **Test suite coverage** | > 400 tests | 450 passing |
 | **Analysis safety** | Zero unsafe code executions | Verified — AST + sandbox blocks all test vectors |
 | **Quota resilience** | Tool usable when quota exhausted | ✅ Saved examples load in < 200ms |
 
@@ -96,7 +96,7 @@ Result + Chart + Code Audit
 | **AI** | Google Gemini 2.5 Flash |
 | **Data** | Pandas, NumPy |
 | **Security** | AST validation, Windows Job Objects, Linux Docker |
-| **Testing** | pytest (420 tests), GitHub Actions CI |
+| **Testing** | pytest (450 tests), GitHub Actions CI |
 
 ---
 
@@ -207,9 +207,49 @@ Run the test suite locally:
 pytest tests/ -k "not test_docker_real_container" -v
 ```
 
-*Verified result:* **420 passed, 0 failed, 3 deselected**.
+*Verified result:* **450 passed, 0 failed, 3 deselected**.
 
-Tests cover AST validation, sandbox execution, API endpoints, dataset lifecycle, automatic insights, analytical explanations, and product metrics logging.
+Tests cover AST validation, sandbox execution, API endpoints, dataset lifecycle, automatic insights, analytical explanations, product metrics logging, and process mining (PM4Py computation, endpoint validation, grounded insights validation, and synthetic sample verification).
+
+---
+
+## Event Log Analysis (Process Mining)
+
+In addition to ad-hoc Data Exploration, the application includes an **Event Log Analysis** mode powered deterministically by `pm4py` (`2.7.23.16`). Users upload a CSV event log, confirm or edit the `case_id` / `activity` / `timestamp` column mapping, and inspect workflow variants, duration statistics, bottlenecks, rework, and grounded AI recommendations.
+
+### Required CSV Format
+Every row represents one event with at least three columns (exact names or mapped via the UI / multipart form fields):
+- `case_id` — unique identifier grouping events belonging to the same process instance
+- `activity` — step or action name executed
+- `timestamp` — parseable date/time string (stably sorted by `(case_id, timestamp)` preserving input row order on ties)
+
+### Endpoint: `POST /process-mining/analyze`
+Accepts a `.csv` file upload (up to 25 MiB) plus optional multipart form fields (`case_id`, `activity`, `timestamp`; blank values default to `"case_id"`, `"activity"`, `"timestamp"`). Returns HTTP `400` on invalid CSVs, duplicate mappings, missing columns, or unparseable timestamps, and HTTP `413` for oversized uploads.
+
+```bash
+curl -X POST "http://localhost:8000/process-mining/analyze" \
+  -F "file=@samples/synthetic_order_process.csv" \
+  -F "case_id=case_id" \
+  -F "activity=activity" \
+  -F "timestamp=timestamp"
+```
+
+### Computed Metrics (100% Deterministic via PM4Py)
+- `total_cases` and `total_events`
+- `top_variants` — top 5 activity sequences with `case_count` and `percentage` of total cases
+- `case_duration_seconds` — `average` and `median` case durations in seconds
+- `transitions` & `top_bottlenecks` — average waiting time (`avg_waiting_seconds`) and `frequency` for every consecutive activity pair, plus the top 3 bottleneck transitions
+- `rework` — activities that repeat within the same case alongside `affected_cases`
+
+### Grounded AI Insights, Output Validator & Fallback
+- **Metrics-only LLM prompt:** Raw CSV rows and timestamps are never sent to Gemini. Only the computed metrics JSON (totals, top 5 variants, top 20 transitions by frequency, top 3 bottlenecks, rework counts, and code-computed human-readable durations) is transmitted, with activity names truncated to 80 characters and explicitly framed as untrusted data.
+- **Output validator & retry:** `validate_process_insights` parses Gemini's JSON response (`summary` ≤ 120 words and 2–3 investigatory recommendations each citing a `metric_basis`) and verifies every cited number, activity name, transition (`->` or `→`), and variant strictly against the sent JSON payload. If validation fails, it logs the validation reason (never prompt content or API keys) and retries once within a 10s per-attempt timeout and 20s total insights budget.
+- **Fail-safe fallback:** If validation fails twice, the time budget is exceeded, or no `GEMINI_API_KEY` is configured, the endpoint still returns all computed metrics with `insights.status = "unavailable"` (`"insights unavailable"`).
+
+### Sample Event Logs (SYNTHETIC)
+Two **SYNTHETIC** sample logs are included under `samples/` for testing and demonstration:
+- `samples/synthetic_order_process.csv` — **SYNTHETIC** 6-case, 27-event order-approval log (3 variants, `Review` rework in 2 cases, and a `Review -> Approve` bottleneck), matching the frontend's built-in `"Load synthetic sample log"` button (`frontend/lib/sampleEventLog.ts`).
+- `samples/synthetic_event_log_large.csv` — **SYNTHETIC** 200-case, 1,030-event log (4 variants, `Quality Check` rework, and an `Approve -> Fulfill` bottleneck), deterministically generated by `samples/generate_synthetic_large_log.py` with fixed random seed `42`.
 
 ---
 
