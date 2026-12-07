@@ -242,3 +242,60 @@ export interface HistoryItem {
   timestamp: string;
   response: AnalyzeResponse;
 }
+
+export type AppMode = "exploration" | "process-mining";
+
+export interface ProcessColumnMapping {
+  case_id: string;
+  activity: string;
+  timestamp: string;
+}
+
+export interface ProcessVariant {
+  variant: string[];
+  path: string;
+  case_count: number;
+  percentage: number;
+}
+
+export interface CaseDurationStats {
+  average: number;
+  median: number;
+}
+
+export interface ProcessTransition {
+  source: string;
+  target: string;
+  avg_waiting_seconds: number;
+  frequency: number;
+}
+
+export interface ProcessReworkItem {
+  activity: string;
+  affected_cases: number;
+}
+
+export interface ProcessRecommendation {
+  action: string;
+  metric_basis: string;
+}
+
+export interface ProcessMiningInsights {
+  available: boolean;
+  status: "available" | "unavailable";
+  message?: string | null;
+  summary?: string | null;
+  recommendations: ProcessRecommendation[];
+  validation_errors: string[];
+}
+
+export interface ProcessMiningAnalyzeResponse {
+  total_cases: number;
+  total_events: number;
+  top_variants: ProcessVariant[];
+  case_duration_seconds: CaseDurationStats;
+  transitions: ProcessTransition[];
+  top_bottlenecks: ProcessTransition[];
+  rework: ProcessReworkItem[];
+  insights: ProcessMiningInsights;
+}
