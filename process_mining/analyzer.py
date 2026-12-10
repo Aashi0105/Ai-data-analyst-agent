@@ -65,8 +65,12 @@ def _validate_and_prepare(df: pd.DataFrame) -> pd.DataFrame:
             "Column 'activity' contains empty or whitespace-only values."
         )
 
-    if work_df["timestamp"].isna().any():
-        bad_count = int(work_df["timestamp"].isna().sum())
+    missing_ts_mask = (
+        work_df["timestamp"].isna()
+        | (work_df["timestamp"].astype(str).str.strip() == "")
+    )
+    if missing_ts_mask.any():
+        bad_count = int(missing_ts_mask.sum())
         raise ProcessMiningValidationError(
             f"Column 'timestamp' contains {bad_count} missing value(s)."
         )

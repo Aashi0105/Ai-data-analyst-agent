@@ -259,3 +259,96 @@ def test_process_mining_non_csv_extension_returns_400(client):
     )
     assert response.status_code == 400
     assert "Only CSV files" in response.json()["detail"]
+
+
+def test_process_mining_literal_na_case_id_and_extra_column_succeeds(client):
+    """Literal 'NA' in case_id and unmapped extra columns is preserved as text and analyzed."""
+    csv_bytes = (
+        b"case_id,activity,timestamp,notes\n"
+        b"NA,Submit,2026-01-01 10:00:00,NA\n"
+        b"NA,Approve,2026-01-01 10:15:00,N/A\n"
+        b"C1,Submit,2026-01-02 09:00:00,null\n"
+        b"C1,Approve,2026-01-02 09:30:00,none\n"
+    )
+    response = client.post(
+        "/process-mining/analyze",
+        files={"file": ("na_case.csv", io.BytesIO(csv_bytes), "text/csv")},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total_cases"] == 2
+    assert body["total_events"] == 4
+
+
+def test_process_mining_literal_na_in_timestamp_returns_400(client):
+    """Literal 'NA' in timestamp column is preserved as text and rejected as unparseable (400)."""
+    csv_bytes = (
+        b"case_id,activity,timestamp\n"
+        b"C1,Submit,2026-01-01 10:00:00\n"
+        b"C1,Approve,NA\n"
+    )
+    response = client.post(
+        "/process-mining/analyze",
+        files={"file": ("na_ts.csv", io.BytesIO(csv_bytes), "text/csv")},
+    )
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "timestamp" in detail
+    assert "unparseable" in detail
+
+
+def test_process_mining_empty_cells_return_400(client):
+    """Empty cells in case_id, activity, or timestamp still return clear 400 errors."""
+    empty_case_csv = (
+        b"case_id,activity,timestamp\n"
+        b",Submit,2026-01-01 10:00:00\n"
+    )
+    res_case = client.post(
+        "/process-mining/analyze",
+        files={"file": ("empty_case.csv", io.BytesIO(empty_case_csv), "text/csv")},
+    )
+    assert res_case.status_code == 400
+    assert "case_id" in res_case.json()["detail"]
+    assert "empty" in res_case.json()["detail"]
+
+    empty_act_csv = (
+        b"case_id,activity,timestamp\n"
+        b"C1,   ,2026-01-01 10:00:00\n"
+    )
+    res_act = client.post(
+        "/process-mining/analyze",
+        files={"file": ("empty_act.csv", io.BytesIO(empty_act_csv), "text/csv")},
+    )
+    assert res_act.status_code == 400
+    assert "activity" in res_act.json()["detail"]
+    assert "empty" in res_act.json()["detail"]
+
+    empty_ts_csv = (
+        b"case_id,activity,timestamp\n"
+        b"C1,Submit,\n"
+    )
+    res_ts = client.post(
+        "/process-mining/analyze",
+        files={"file": ("empty_ts.csv", io.BytesIO(empty_ts_csv), "text/csv")},
+    )
+    assert res_ts.status_code == 400
+    assert "timestamp" in res_ts.json()["detail"]
+    assert "missing" in res_ts.json()["detail"]
+
+
+def test_process_mining_empty_and_header_only_preserve_400_messages(client):
+    """Empty CSV and header-only CSV return the exact same 400 detail messages as before."""
+    res_empty = client.post(
+        "/process-mining/analyze",
+        files={"file": ("empty.csv", io.BytesIO(b""), "text/csv")},
+    )
+    assert res_empty.status_code == 400
+    assert res_empty.json()["detail"] == "The uploaded CSV file contains no data."
+
+    header_only = b"case_id,activity,timestamp\n"
+    res_header = client.post(
+        "/process-mining/analyze",
+        files={"file": ("header_only.csv", io.BytesIO(header_only), "text/csv")},
+    )
+    assert res_header.status_code == 400
+    assert res_header.json()["detail"] == "The uploaded CSV file is empty and contains no data rows."

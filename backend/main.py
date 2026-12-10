@@ -993,6 +993,39 @@ def analyze_data(request: AnalyzeRequest) -> Any:
 # ============================================================================
 # Process Mining Endpoint & Helpers
 # ============================================================================
+def _load_process_mining_csv(file_buffer: io.BytesIO) -> pd.DataFrame:
+    """
+    Process-mining-only CSV loader mirroring utils.load_csv encoding fallback and
+    error handling, while setting keep_default_na=False so valid literal strings
+    such as "NA", "N/A", "null", and "none" are preserved as text rather than NaN.
+    Keep in sync with utils.load_csv (left untouched for /api/datasets/upload).
+    """
+    encodings = ["utf-8", "latin1", "iso-8859-1", "cp1252"]
+
+    for encoding in encodings:
+        try:
+            if hasattr(file_buffer, "seek"):
+                file_buffer.seek(0)
+            df = pd.read_csv(file_buffer, encoding=encoding, keep_default_na=False)
+
+            if df.empty:
+                raise ValueError("The uploaded CSV file is empty and contains no data rows.")
+
+            return df
+        except UnicodeDecodeError:
+            continue
+        except pd.errors.EmptyDataError:
+            raise ValueError("The uploaded CSV file contains no data.")
+        except pd.errors.ParserError as e:
+            raise ValueError(f"Failed to parse CSV file structure: {str(e)}")
+        except Exception as e:
+            if not isinstance(e, ValueError):
+                raise ValueError(f"Unable to read CSV file: {str(e)}")
+            raise e
+
+    raise ValueError("Failed to read CSV file due to unsupported file encoding.")
+
+
 async def _read_and_load_process_mining_csv(request: Request, file: UploadFile) -> pd.DataFrame:
     """
     Validates extension, enforces bounded 25 MiB streaming upload limit,
@@ -1028,7 +1061,7 @@ async def _read_and_load_process_mining_csv(request: Request, file: UploadFile) 
             buffer.write(chunk)
 
         buffer.seek(0)
-        return await run_in_threadpool(load_csv, buffer)
+        return await run_in_threadpool(_load_process_mining_csv, buffer)
     except HTTPException:
         raise
     except ValueError as ve:
