@@ -1,4 +1,12 @@
-import { DatasetMetadata, AnalyzeResponse, Insight, DatasetOverview, SavedExample } from "@/types";
+import {
+  DatasetMetadata,
+  AnalyzeResponse,
+  Insight,
+  DatasetOverview,
+  SavedExample,
+  ProcessColumnMapping,
+  ProcessMiningAnalyzeResponse,
+} from "@/types";
 
 // Centralized API base URL configuration
 // Accepts: http://localhost:8000, http://localhost:8000/, http://localhost:8000/api
@@ -151,4 +159,45 @@ export async function getExamples(): Promise<SavedExample[]> {
   }
 
   return res.json();
+}
+
+export async function analyzeProcessMining(
+  file: File,
+  mapping?: Partial<ProcessColumnMapping>
+): Promise<ProcessMiningAnalyzeResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  if (mapping?.case_id && mapping.case_id.trim()) {
+    formData.append("case_id", mapping.case_id.trim());
+  }
+  if (mapping?.activity && mapping.activity.trim()) {
+    formData.append("activity", mapping.activity.trim());
+  }
+  if (mapping?.timestamp && mapping.timestamp.trim()) {
+    formData.append("timestamp", mapping.timestamp.trim());
+  }
+
+  const res = await safeFetch(`${NORMALIZED_BASE}/process-mining/analyze`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!res.ok) {
+    let detailMessage = `Process mining request failed (HTTP ${res.status})`;
+    try {
+      const parsed: unknown = await res.json();
+      if (parsed && typeof parsed === "object" && "detail" in parsed) {
+        const detail = (parsed as { detail?: unknown }).detail;
+        if (typeof detail === "string" && detail.trim()) {
+          detailMessage = detail;
+        }
+      }
+    } catch {
+      // Retain HTTP status fallback message when response body is not JSON
+    }
+    throw new Error(detailMessage);
+  }
+
+  return (await res.json()) as ProcessMiningAnalyzeResponse;
 }
