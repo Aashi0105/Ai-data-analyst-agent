@@ -57,7 +57,7 @@ Maya is an operations lead who makes daily decisions with spreadsheets, but she 
 | Metric | Target | Measured |
 | :--- | :--- | :--- |
 | **Time to first chart (sample dataset)** | < 10s | 131ms |
-| **Test suite coverage** | > 400 tests | 450 passing |
+| **Test suite coverage** | > 400 tests | 454 passing |
 | **Analysis safety** | Zero unsafe code executions | Verified — AST + sandbox blocks all test vectors |
 | **Quota resilience** | Tool usable when quota exhausted | ✅ Saved examples load in < 200ms |
 
@@ -96,7 +96,7 @@ Result + Chart + Code Audit
 | **AI** | Google Gemini 2.5 Flash |
 | **Data** | Pandas, NumPy |
 | **Security** | AST validation, Windows Job Objects, Linux Docker |
-| **Testing** | pytest (450 tests), GitHub Actions CI |
+| **Testing** | pytest (454 tests), GitHub Actions CI |
 
 ---
 
@@ -207,7 +207,7 @@ Run the test suite locally:
 pytest tests/ -k "not test_docker_real_container" -v
 ```
 
-*Verified result:* **450 passed, 0 failed, 3 deselected**.
+*Verified result:* **454 passed, 0 failed, 3 deselected**.
 
 Tests cover AST validation, sandbox execution, API endpoints, dataset lifecycle, automatic insights, analytical explanations, product metrics logging, and process mining (PM4Py computation, endpoint validation, grounded insights validation, and synthetic sample verification).
 
