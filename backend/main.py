@@ -43,10 +43,10 @@ from backend.examples import get_examples
 from process_mining import analyze_process, generate_process_insights, ProcessMiningValidationError
 try:
     import backend.metrics as metrics_mod
-    from backend.metrics import log_event
+    from backend.metrics import log_event, load_metrics_entries
 except ImportError:
     import metrics as metrics_mod
-    from metrics import log_event
+    from metrics import log_event, load_metrics_entries
 
 try:
     from backend.rate_limit import (
@@ -712,7 +712,7 @@ def _verify_metrics_admin_access(request: Request) -> None:
 @app.get("/api/metrics/summary")
 def get_metrics_summary(request: Request) -> Dict[str, Any]:
     """
-    Returns aggregated product metrics calculated from metrics_log.json.
+    Returns aggregated product metrics calculated from JSONL metrics log (or legacy JSON array).
     Requires METRICS_ADMIN_TOKEN when configured (or always in DEMO_MODE).
     """
     _verify_metrics_admin_access(request)
@@ -727,10 +727,11 @@ def get_metrics_summary(request: Request) -> Dict[str, Any]:
         "quota_hit_count": 0,
         "examples_viewed_count": 0,
         "data_deletions": 0,
+        "process_mining_analyses": 0,
         "log_entries_total": 0,
     }
     try:
-        metrics_file = getattr(metrics_mod, "METRICS_FILE", Path("metrics_log.json"))
+        metrics_file = getattr(metrics_mod, "METRICS_FILE", Path("metrics_log.jsonl"))
         lock = getattr(metrics_mod, "_lock", None)
 
         if not metrics_file.exists():
@@ -738,13 +739,11 @@ def get_metrics_summary(request: Request) -> Dict[str, Any]:
 
         if lock:
             with lock:
-                with open(metrics_file, "r", encoding="utf-8") as f:
-                    entries = json.load(f)
+                entries = load_metrics_entries(metrics_file)
         else:
-            with open(metrics_file, "r", encoding="utf-8") as f:
-                entries = json.load(f)
+            entries = load_metrics_entries(metrics_file)
 
-        if not isinstance(entries, list) or not entries:
+        if not entries:
             return default_summary
 
         total_uploads = 0
@@ -755,6 +754,7 @@ def get_metrics_summary(request: Request) -> Dict[str, Any]:
         quota_hit_count = 0
         examples_viewed_count = 0
         data_deletions = 0
+        process_mining_analyses = 0
         times = []
 
         for entry in entries:
@@ -781,6 +781,8 @@ def get_metrics_summary(request: Request) -> Dict[str, Any]:
                 examples_viewed_count += 1
             elif event == "data_deleted":
                 data_deletions += 1
+            elif event == "process_mining_analyzed":
+                process_mining_analyses += 1
 
         total_attempts = total_successes + total_failures
         denom = total_attempts if total_attempts > 0 else total_questions
@@ -805,6 +807,7 @@ def get_metrics_summary(request: Request) -> Dict[str, Any]:
             "quota_hit_count": quota_hit_count,
             "examples_viewed_count": examples_viewed_count,
             "data_deletions": data_deletions,
+            "process_mining_analyses": process_mining_analyses,
             "log_entries_total": len(entries),
         }
     except Exception:
@@ -1231,6 +1234,7 @@ async def analyze_process_mining(
     Accepts optional multipart form column-name mappings for case_id, activity, and timestamp.
     """
     enforce_rate_limit(request, "process_mining", "RATE_LIMIT_PROCESS_MINING_PER_HOUR", 15)
+    pm_start = time.monotonic()
     df = await _read_and_load_process_mining_csv(request, file)
 
     resolved_case_col = case_id.strip() if case_id and case_id.strip() else "case_id"
@@ -1268,4 +1272,13 @@ async def analyze_process_mining(
         raise HTTPException(status_code=400, detail=str(ve))
 
     insights = await run_in_threadpool(generate_process_insights, metrics)
+    try:
+        log_event("process_mining_analyzed", {
+            "total_cases": metrics["total_cases"],
+            "total_events": metrics["total_events"],
+            "insights_available": bool(insights.get("available")),
+            "duration_seconds": round(time.monotonic() - pm_start, 3),
+        })
+    except Exception:
+        pass
     return ProcessMiningAnalyzeResponse(**metrics, insights=insights)
