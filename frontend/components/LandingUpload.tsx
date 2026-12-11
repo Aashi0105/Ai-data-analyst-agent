@@ -10,9 +10,15 @@ const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024; // 25 MiB
 
 interface LandingUploadProps {
   onDatasetLoaded: (dataset: DatasetMetadata, initialQuestion?: string) => void;
+  isDemoMode?: boolean;
+  onSwitchToProcessMining?: () => void;
 }
 
-export const LandingUpload: React.FC<LandingUploadProps> = ({ onDatasetLoaded }) => {
+export const LandingUpload: React.FC<LandingUploadProps> = ({
+  onDatasetLoaded,
+  isDemoMode = false,
+  onSwitchToProcessMining,
+}) => {
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -99,11 +105,33 @@ export const LandingUpload: React.FC<LandingUploadProps> = ({ onDatasetLoaded })
       </p>
 
       {/* Central Upload Area */}
+      {isDemoMode && (
+        <div
+          role="status"
+          className="mb-6 w-full rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-left text-xs text-amber-950 shadow-sm"
+        >
+          <p className="font-semibold">Public Demo Mode</p>
+          <p className="mt-1 text-amber-900">
+            Custom CSV uploads and live AI code execution are disabled in the public demo. You can still load the sample dataset with saved examples, or upload your own CSV under Event Log Analysis.
+          </p>
+          {onSwitchToProcessMining && (
+            <button
+              type="button"
+              onClick={onSwitchToProcessMining}
+              className="mt-2 inline-flex items-center font-medium text-amber-900 underline hover:text-amber-700"
+            >
+              Switch to Event Log Analysis →
+            </button>
+          )}
+        </div>
+      )}
+
       <div
-        onDragOver={onDragOver}
-        onDragLeave={onDragLeave}
-        onDrop={onDrop}
-        onClick={() => fileInputRef.current?.click()}
+        onDragOver={isDemoMode ? undefined : onDragOver}
+        onDragLeave={isDemoMode ? undefined : onDragLeave}
+        onDrop={isDemoMode ? undefined : onDrop}
+        onClick={isDemoMode ? undefined : () => fileInputRef.current?.click()}
+        aria-disabled={isDemoMode}
         className={`w-full border border-dashed rounded-lg p-10 text-center cursor-pointer transition-all duration-200 bg-surface ${
           isDragging
             ? "border-editorial-accent bg-editorial-hover"
@@ -149,8 +177,11 @@ export const LandingUpload: React.FC<LandingUploadProps> = ({ onDatasetLoaded })
       <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3.5 w-full">
         <button
           type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={isLoading}
+          onClick={() => {
+            if (!isDemoMode) fileInputRef.current?.click();
+          }}
+          disabled={isLoading || isDemoMode}
+          title={isDemoMode ? "Custom CSV uploads are disabled in public demo mode" : undefined}
           className="w-full sm:w-auto px-6 py-3 bg-editorial-accent hover:bg-[#153427] text-white text-xs sm:text-sm font-medium tracking-wide uppercase rounded shadow-sm transition flex items-center justify-center space-x-2 disabled:opacity-50 shrink-0 cursor-pointer"
         >
           <UploadCloud className="w-4 h-4" />

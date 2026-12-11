@@ -42,7 +42,11 @@ export async function uploadDataset(file: File): Promise<DatasetMetadata> {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Failed to upload dataset" }));
-    throw new Error(err.detail || `Upload failed with status ${res.status}`);
+    const uploadErr: Error & { status?: number } = new Error(
+      err.detail || `Upload failed with status ${res.status}`
+    );
+    uploadErr.status = res.status;
+    throw uploadErr;
   }
 
   return res.json();
@@ -89,14 +93,19 @@ export async function analyzeQuery(datasetId: string, question: string): Promise
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     if (res.status === 429 || err.error === "quota_exceeded") {
-      const quotaErr: any = new Error(
+      const quotaErr: Error & { isQuota?: boolean; errorType?: string; status?: number } = new Error(
         err.message || "AI analysis is temporarily unavailable because the current API usage limit has been reached."
       );
       quotaErr.isQuota = true;
       quotaErr.errorType = "quota_exceeded";
+      quotaErr.status = res.status;
       throw quotaErr;
     }
-    throw new Error(err.detail || err.message || `Analysis request failed (HTTP ${res.status})`);
+    const apiErr: Error & { status?: number } = new Error(
+      err.detail || err.message || `Analysis request failed (HTTP ${res.status})`
+    );
+    apiErr.status = res.status;
+    throw apiErr;
   }
 
   return res.json();
@@ -113,13 +122,30 @@ export async function deleteDataset(datasetId: string): Promise<boolean> {
   }
 }
 
-export async function checkBackendHealth(): Promise<boolean> {
+export interface HealthStatus {
+  ok: boolean;
+  demoMode: boolean;
+}
+
+export async function fetchHealthStatus(): Promise<HealthStatus> {
   try {
     const res = await fetch(`${API_BASE}/health`);
-    return res.ok;
+    if (!res.ok) {
+      return { ok: false, demoMode: false };
+    }
+    const data: { demo_mode?: unknown } = await res.json().catch(() => ({}));
+    return {
+      ok: true,
+      demoMode: data.demo_mode === true,
+    };
   } catch {
-    return false;
+    return { ok: false, demoMode: false };
   }
+}
+
+export async function checkBackendHealth(): Promise<boolean> {
+  const status = await fetchHealthStatus();
+  return status.ok;
 }
 
 export async function getDatasetInsights(datasetId: string): Promise<Insight[]> {

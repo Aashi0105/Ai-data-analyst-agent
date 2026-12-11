@@ -17,6 +17,8 @@ interface AnalysisWorkspaceProps {
   dataset: DatasetMetadata;
   initialQuestion?: string;
   onDeleteDataset?: () => void;
+  isDemoMode?: boolean;
+  onSwitchToProcessMining?: () => void;
 }
 
 const LOADING_MESSAGES = [
@@ -30,6 +32,8 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
   dataset,
   initialQuestion,
   onDeleteDataset,
+  isDemoMode = false,
+  onSwitchToProcessMining,
 }) => {
   const [question, setQuestion] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -38,6 +42,7 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isQuotaExceeded, setIsQuotaExceeded] = useState(false);
   const [quotaMessage, setQuotaMessage] = useState<string | null>(null);
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
   const [savedExamples, setSavedExamples] = useState<SavedExample[]>([]);
   const [activeExampleIndex, setActiveExampleIndex] = useState(0);
   const [history, setHistory] = useState<HistoryItem[]>([]);
@@ -120,18 +125,30 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
     };
   }, [isLoading]);
 
-  // Load saved examples when quota is exceeded or rate limit reached
+  // Load saved examples when quota is exceeded, rate limit reached, or demo mode active
   useEffect(() => {
-    if (isQuotaExceeded && savedExamples.length === 0) {
+    if ((isQuotaExceeded || isDemoMode || demoNotice) && savedExamples.length === 0) {
       getExamples().then(setSavedExamples).catch(console.error);
     }
-  }, [isQuotaExceeded, savedExamples.length]);
+  }, [isQuotaExceeded, isDemoMode, demoNotice, savedExamples.length]);
 
   const handleAnalyze = async (queryText?: string) => {
     const q = (queryText || question).trim();
     if (!q) return;
 
+    if (isDemoMode) {
+      setErrorMessage(null);
+      setDemoNotice(
+        "Live AI code execution is disabled in the public demo. Explore the saved examples below or switch to Event Log Analysis."
+      );
+      if (savedExamples.length === 0) {
+        getExamples().then(setSavedExamples).catch(console.error);
+      }
+      return;
+    }
+
     setErrorMessage(null);
+    setDemoNotice(null);
     setIsQuotaExceeded(false);
     setIsLoading(true);
 
@@ -170,10 +187,33 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
 
       setHistory((prev) => [historyEntry, ...prev.filter((h) => h.question !== q)]);
       setActiveHistoryId(historyEntry.id);
-    } catch (err: any) {
-      if (err.errorType === "quota_exceeded" || err.isQuota || err.message?.includes("usage limit") || err.message?.includes("quota") || err.status === 429) {
+    } catch (err: unknown) {
+      const typedErr = err as {
+        errorType?: string;
+        isQuota?: boolean;
+        message?: string;
+        status?: number;
+      };
+      if (typedErr.status === 403) {
+        setDemoNotice(
+          typedErr.message ||
+            "Live AI code execution is disabled in the public demo. Explore the saved examples below or switch to Event Log Analysis."
+        );
+        try {
+          const examples = await getExamples();
+          setSavedExamples(examples);
+        } catch (e) {
+          console.error("Failed to fetch saved examples", e);
+        }
+      } else if (
+        typedErr.errorType === "quota_exceeded" ||
+        typedErr.isQuota ||
+        typedErr.message?.includes("usage limit") ||
+        typedErr.message?.includes("quota") ||
+        typedErr.status === 429
+      ) {
         setIsQuotaExceeded(true);
-        setQuotaMessage(err.message || "Live analysis unavailable — showing saved examples from the sample dataset.");
+        setQuotaMessage(typedErr.message || "Live analysis unavailable — showing saved examples from the sample dataset.");
         try {
           const examples = await getExamples();
           setSavedExamples(examples);
@@ -181,7 +221,7 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
           console.error("Failed to fetch saved examples", e);
         }
       } else {
-        setErrorMessage(err.message || "Failed to communicate with analysis engine.");
+        setErrorMessage(typedErr.message || "Failed to communicate with analysis engine.");
       }
       setCurrentResult(null);
     } finally {
@@ -232,7 +272,7 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
           setQuestion(q);
           handleAnalyze(q);
         }}
-        isLoading={isLoading}
+        isLoading={isLoading || isDemoMode}
       />
 
       {/* Dataset Understanding Card */}
@@ -243,7 +283,7 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
             setQuestion(q);
             handleAnalyze(q);
           }}
-          isLoading={isLoading}
+          isLoading={isLoading || isDemoMode}
         />
       )}
 
@@ -255,8 +295,47 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
             setQuestion(q);
             handleAnalyze(q);
           }}
-          isLoading={isLoading}
+          isLoading={isLoading || isDemoMode}
         />
+      )}
+
+      {/* Friendly Public Demo Mode Banner */}
+      {(isDemoMode || demoNotice) && !isQuotaExceeded && (
+        <div
+          role="status"
+          className="mb-6 p-4 rounded-lg border border-amber-200 bg-amber-50/90 text-amber-950 shadow-sm flex items-start space-x-3.5"
+        >
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="space-y-1 text-xs">
+            <h3 className="font-serif text-base font-semibold text-amber-950">
+              Public Demo Mode — live AI code execution disabled
+            </h3>
+            <p className="text-amber-900 leading-relaxed font-sans">
+              {demoNotice ||
+                "Live code generation and execution are disabled in the public demo. You can browse pre-calculated saved examples on the sample dataset or upload your own event log in Event Log Analysis."}
+            </p>
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              {onSwitchToProcessMining && (
+                <button
+                  type="button"
+                  onClick={onSwitchToProcessMining}
+                  className="font-medium text-amber-900 underline hover:text-amber-700"
+                >
+                  Open Event Log Analysis →
+                </button>
+              )}
+              {currentResult && savedExamples.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCurrentResult(null)}
+                  className="font-medium text-amber-900 underline hover:text-amber-700"
+                >
+                  Browse all {savedExamples.length} saved examples
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
 
@@ -275,25 +354,29 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               placeholder={
-                isQuotaExceeded
-                  ? "Analysis paused — quota reached. Come back tomorrow for live analysis."
-                  : "Ask anything about your data... (e.g. Which region generated the most revenue?)"
+                isDemoMode
+                  ? "Live AI questions are disabled in demo mode — explore saved examples below."
+                  : isQuotaExceeded
+                    ? "Analysis paused — quota reached. Come back tomorrow for live analysis."
+                    : "Ask anything about your data... (e.g. Which region generated the most revenue?)"
               }
               title={
-                isQuotaExceeded
-                  ? "Analysis paused — quota reached. Come back tomorrow for live analysis."
-                  : undefined
+                isDemoMode
+                  ? "Live AI questions are disabled in public demo mode."
+                  : isQuotaExceeded
+                    ? "Analysis paused — quota reached. Come back tomorrow for live analysis."
+                    : undefined
               }
-              disabled={isLoading || isQuotaExceeded}
+              disabled={isLoading || isQuotaExceeded || isDemoMode}
               className={`w-full px-4 py-3 text-sm text-charcoal bg-cream/40 border border-editorial-border rounded focus:outline-none focus:border-editorial-accent focus:ring-1 focus:ring-editorial-accent transition font-sans ${
-                isQuotaExceeded ? "opacity-60 bg-stone-100 cursor-not-allowed" : ""
+                isQuotaExceeded || isDemoMode ? "opacity-60 bg-stone-100 cursor-not-allowed" : ""
               }`}
             />
           </div>
 
           <button
             type="submit"
-            disabled={isLoading || !question.trim() || isQuotaExceeded}
+            disabled={isLoading || !question.trim() || isQuotaExceeded || isDemoMode}
             className="px-6 py-3 bg-editorial-accent hover:bg-[#153427] text-white text-xs font-medium tracking-wide uppercase rounded transition flex items-center justify-center space-x-2 disabled:opacity-50 shrink-0"
           >
             {isLoading ? (
@@ -324,7 +407,7 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
                 setQuestion(prompt);
                 handleAnalyze(prompt);
               }}
-              disabled={isLoading || isQuotaExceeded}
+              disabled={isLoading || isQuotaExceeded || isDemoMode}
               className="text-[11px] text-charcoal-muted hover:text-charcoal hover:bg-editorial-hover px-2.5 py-1 rounded border border-editorial-border/80 transition disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {prompt}
@@ -344,22 +427,24 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Polished Quota Error State with Saved Examples */}
-      {isQuotaExceeded && !isLoading && (
+      {/* Polished Quota / Demo Mode Saved Examples State */}
+      {(isQuotaExceeded || ((isDemoMode || Boolean(demoNotice)) && !currentResult && savedExamples.length > 0)) && !isLoading && (
         <div className="mt-6 space-y-6">
-          {/* Yellow / Amber Banner */}
-          <div className="p-4 rounded-lg border border-amber-300 bg-amber-50/90 text-amber-950 shadow-sm flex items-start space-x-3.5">
-            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <h3 className="font-serif text-base font-semibold text-amber-950">
-                Live analysis unavailable — showing saved examples from the sample dataset
-              </h3>
-              <p className="text-xs text-amber-800 leading-relaxed font-sans">
-                {quotaMessage ||
-                  "Daily analysis limit reached. Gemini's free tier resets daily. Explore the saved examples below to see what this tool can do."}
-              </p>
+          {/* Yellow / Amber Banner (for quota exceeded; demo banner already rendered above) */}
+          {isQuotaExceeded && (
+            <div className="p-4 rounded-lg border border-amber-300 bg-amber-50/90 text-amber-950 shadow-sm flex items-start space-x-3.5">
+              <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="font-serif text-base font-semibold text-amber-950">
+                  Live analysis unavailable — showing saved examples from the sample dataset
+                </h3>
+                <p className="text-xs text-amber-800 leading-relaxed font-sans">
+                  {quotaMessage ||
+                    "Daily analysis limit reached. Gemini's free tier resets daily. Explore the saved examples below to see what this tool can do."}
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Saved Examples Section */}
           {savedExamples.length > 0 && (
@@ -447,8 +532,8 @@ export const AnalysisWorkspace: React.FC<AnalysisWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Standard Error Message Display (non-quota) */}
-      {errorMessage && !isQuotaExceeded && !isLoading && (
+      {/* Standard Error Message Display (non-quota, non-demo) */}
+      {errorMessage && !isQuotaExceeded && !demoNotice && !isLoading && (
         <div className="mt-6 p-4 rounded-lg border border-red-200 bg-red-50/70 text-red-800 text-xs">
           <div className="flex items-start space-x-2.5">
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />

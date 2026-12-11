@@ -7,6 +7,7 @@ sandbox.py, charts.py, utils.py) into a clean, strongly-typed HTTP interface.
 """
 
 import io
+import hmac
 import os
 import sys
 import uuid
@@ -42,10 +43,23 @@ from backend.examples import get_examples
 from process_mining import analyze_process, generate_process_insights, ProcessMiningValidationError
 try:
     import backend.metrics as metrics_mod
-    from backend.metrics import log_event
+    from backend.metrics import log_event, load_metrics_entries
 except ImportError:
     import metrics as metrics_mod
-    from metrics import log_event
+    from metrics import log_event, load_metrics_entries
+
+try:
+    from backend.rate_limit import (
+        is_demo_mode,
+        enforce_rate_limit,
+        try_consume_gemini_call,
+    )
+except ImportError:
+    from rate_limit import (
+        is_demo_mode,
+        enforce_rate_limit,
+        try_consume_gemini_call,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +124,15 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+)
+
+logger.info(
+    "Startup configuration: DEMO_MODE=%s, PROCESS_MINING_MAX_UPLOAD_MB=%s, GEMINI_DAILY_CAP=%s, TRUST_PROXY_HEADERS=%s, TRUST_PROXY_HOPS=%s",
+    is_demo_mode(),
+    os.getenv("PROCESS_MINING_MAX_UPLOAD_MB", str(MAX_UPLOAD_SIZE_MB)),
+    os.getenv("GEMINI_DAILY_CAP", "0"),
+    os.getenv("TRUST_PROXY_HEADERS", "false"),
+    os.getenv("TRUST_PROXY_HOPS", "1"),
 )
 
 
@@ -284,11 +307,17 @@ def _format_dataset_response(
     if profile is None:
         profile = profile_dataset(df)
     if understanding is None:
-        understanding = generate_dataset_understanding(df, profile)
+        if is_demo_mode() or not try_consume_gemini_call():
+            understanding = generate_deterministic_fallback(profile)
+        else:
+            understanding = generate_dataset_understanding(df, profile)
     if insights is None:
         insights = discover_insights(df, profile)
     if overview is None:
-        overview = generate_dataset_overview(df, profile)
+        if is_demo_mode() or not try_consume_gemini_call():
+            overview = generate_dataset_overview(df, profile, use_gemini=False)
+        else:
+            overview = generate_dataset_overview(df, profile)
 
     return DatasetMetadataResponse(
         dataset_id=dataset_id,
@@ -315,12 +344,16 @@ def _format_dataset_response(
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
     """Health check endpoint."""
-    return {
+    demo = is_demo_mode()
+    payload: Dict[str, Any] = {
         "status": "healthy",
         "service": "AI Data Analyst Agent API",
         "version": "1.0.0",
-        "datasets_in_memory": len(DATASET_STORE)
+        "demo_mode": demo,
     }
+    if not demo:
+        payload["datasets_in_memory"] = len(DATASET_STORE)
+    return payload
 
 
 @app.post("/api/datasets/upload", response_model=DatasetMetadataResponse)
@@ -331,6 +364,15 @@ async def upload_dataset(request: Request, file: UploadFile = File(...)) -> Data
     generates grounded dataset understanding, and stores the DataFrame.
     Enforces a strict maximum file size of 25 MiB via bounded chunk reading.
     """
+    if is_demo_mode():
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Custom dataset uploads for Data Exploration are disabled in the public demo. "
+                "Explore the sample dataset and saved examples, or switch to Event Log Analysis."
+            ),
+        )
+    enforce_rate_limit(request, "upload", "RATE_LIMIT_UPLOAD_PER_HOUR", 10)
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Only CSV files (.csv) are currently supported.")
 
@@ -385,9 +427,17 @@ async def upload_dataset(request: Request, file: UploadFile = File(...)) -> Data
     try:
         # Profile dataset, generate grounded understanding, discover insights, and generate overview
         profile = profile_dataset(df)
-        understanding = generate_dataset_understanding(df, profile)
+        if try_consume_gemini_call():
+            understanding = generate_dataset_understanding(df, profile)
+        else:
+            understanding = generate_deterministic_fallback(
+                profile, reason="Global daily Gemini call cap reached."
+            )
         insights = discover_insights(df, profile)
-        overview = generate_dataset_overview(df, profile)
+        if try_consume_gemini_call():
+            overview = generate_dataset_overview(df, profile)
+        else:
+            overview = generate_dataset_overview(df, profile, use_gemini=False)
         stored.profile = profile
         stored.understanding = understanding
         stored.insights = insights
@@ -417,24 +467,36 @@ async def upload_dataset(request: Request, file: UploadFile = File(...)) -> Data
 
 
 @app.post("/api/datasets/sample", response_model=DatasetMetadataResponse)
-def load_sample_dataset() -> DatasetMetadataResponse:
+def load_sample_dataset(request: Request) -> DatasetMetadataResponse:
     """
     Loads the bundled synthetic evaluation benchmark dataset (data/ecommerce_sales.csv)
     for instant one-click demonstration.
     Prevents unbounded retention and race conditions by atomically reusing an unexpired sample.
     Avoids holding the store lock during CSV disk I/O.
     """
+    enforce_rate_limit(request, "sample", "RATE_LIMIT_SAMPLE_PER_HOUR", 30)
+
+    def _safe_understanding(sample_df: pd.DataFrame, sample_profile: DatasetProfile) -> DatasetUnderstanding:
+        if is_demo_mode() or not try_consume_gemini_call():
+            return generate_deterministic_fallback(sample_profile)
+        return generate_dataset_understanding(sample_df, sample_profile)
+
+    def _safe_overview(sample_df: pd.DataFrame, sample_profile: DatasetProfile) -> DatasetOverview:
+        if is_demo_mode() or not try_consume_gemini_call():
+            return generate_dataset_overview(sample_df, sample_profile, use_gemini=False)
+        return generate_dataset_overview(sample_df, sample_profile)
+
     # Fast-path check for existing unexpired sample without disk I/O
     existing = DATASET_STORE.get_sample()
     if existing is not None:
         if not existing.profile:
             existing.profile = profile_dataset(existing.df)
         if not existing.understanding:
-            existing.understanding = generate_dataset_understanding(existing.df, existing.profile)
+            existing.understanding = _safe_understanding(existing.df, existing.profile)
         if not existing.insights:
             existing.insights = discover_insights(existing.df, existing.profile)
         if not existing.overview:
-            existing.overview = generate_dataset_overview(existing.df, existing.profile)
+            existing.overview = _safe_overview(existing.df, existing.profile)
         _rate_limits.pop(existing.dataset_id, None)
         try:
             log_event("dataset_uploaded", {
@@ -466,11 +528,11 @@ def load_sample_dataset() -> DatasetMetadataResponse:
         if not stored.profile:
             stored.profile = profile_dataset(stored.df)
         if not stored.understanding:
-            stored.understanding = generate_dataset_understanding(stored.df, stored.profile)
+            stored.understanding = _safe_understanding(stored.df, stored.profile)
         if not stored.insights:
             stored.insights = discover_insights(stored.df, stored.profile)
         if not stored.overview:
-            stored.overview = generate_dataset_overview(stored.df, stored.profile)
+            stored.overview = _safe_overview(stored.df, stored.profile)
         _rate_limits.pop(stored.dataset_id, None)
         try:
             log_event("dataset_uploaded", {
@@ -501,11 +563,17 @@ def get_dataset(dataset_id: str) -> DatasetMetadataResponse:
         if not stored.profile:
             stored.profile = profile_dataset(stored.df)
         if not stored.understanding:
-            stored.understanding = generate_dataset_understanding(stored.df, stored.profile)
+            if is_demo_mode() or not try_consume_gemini_call():
+                stored.understanding = generate_deterministic_fallback(stored.profile)
+            else:
+                stored.understanding = generate_dataset_understanding(stored.df, stored.profile)
         if not stored.insights:
             stored.insights = discover_insights(stored.df, stored.profile)
         if not stored.overview:
-            stored.overview = generate_dataset_overview(stored.df, stored.profile)
+            if is_demo_mode() or not try_consume_gemini_call():
+                stored.overview = generate_dataset_overview(stored.df, stored.profile, use_gemini=False)
+            else:
+                stored.overview = generate_dataset_overview(stored.df, stored.profile)
         return _format_dataset_response(
             dataset_id, stored.filename, stored.df,
             profile=stored.profile, understanding=stored.understanding, insights=stored.insights, overview=stored.overview
@@ -524,7 +592,10 @@ def get_dataset_understanding_endpoint(dataset_id: str) -> DatasetUnderstanding:
         if not stored.profile:
             stored.profile = profile_dataset(stored.df)
         if not stored.understanding:
-            stored.understanding = generate_dataset_understanding(stored.df, stored.profile)
+            if is_demo_mode() or not try_consume_gemini_call():
+                stored.understanding = generate_deterministic_fallback(stored.profile)
+            else:
+                stored.understanding = generate_dataset_understanding(stored.df, stored.profile)
         return stored.understanding
     except DatasetSessionExpiredError:
         raise HTTPException(status_code=404, detail="Dataset session expired. Please re-upload your CSV.")
@@ -540,7 +611,10 @@ def get_dataset_overview_endpoint(dataset_id: str) -> DatasetOverview:
         if not stored.profile:
             stored.profile = profile_dataset(stored.df)
         if not stored.overview:
-            stored.overview = generate_dataset_overview(stored.df, stored.profile)
+            if is_demo_mode() or not try_consume_gemini_call():
+                stored.overview = generate_dataset_overview(stored.df, stored.profile, use_gemini=False)
+            else:
+                stored.overview = generate_dataset_overview(stored.df, stored.profile)
         return stored.overview
     except DatasetSessionExpiredError:
         raise HTTPException(status_code=404, detail="Dataset session expired. Please re-upload your CSV.")
@@ -614,12 +688,34 @@ def get_saved_examples() -> List[Dict[str, Any]]:
     return get_examples()
 
 
+def _verify_metrics_admin_access(request: Request) -> None:
+    """Enforces METRICS_ADMIN_TOKEN via Bearer/X-Admin-Token and fails closed in DEMO_MODE without a token."""
+    expected_token = (os.getenv("METRICS_ADMIN_TOKEN", "") or "").strip()
+    if not expected_token:
+        if is_demo_mode():
+            raise HTTPException(
+                status_code=403,
+                detail="Metrics summary is disabled in public demo mode when METRICS_ADMIN_TOKEN is unset.",
+            )
+        return
+
+    auth_header = request.headers.get("authorization", "").strip()
+    bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    provided_token = bearer_token or request.headers.get("x-admin-token", "").strip()
+    if not provided_token or not hmac.compare_digest(provided_token, expected_token):
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid or missing metrics admin token.",
+        )
+
+
 @app.get("/api/metrics/summary")
-def get_metrics_summary() -> Dict[str, Any]:
+def get_metrics_summary(request: Request) -> Dict[str, Any]:
     """
-    Returns aggregated product metrics calculated from metrics_log.json.
-    Never raises an exception, never returns 4xx or 5xx; always returns HTTP 200.
+    Returns aggregated product metrics calculated from JSONL metrics log (or legacy JSON array).
+    Requires METRICS_ADMIN_TOKEN when configured (or always in DEMO_MODE).
     """
+    _verify_metrics_admin_access(request)
     default_summary = {
         "total_uploads": 0,
         "sample_loads": 0,
@@ -631,10 +727,11 @@ def get_metrics_summary() -> Dict[str, Any]:
         "quota_hit_count": 0,
         "examples_viewed_count": 0,
         "data_deletions": 0,
+        "process_mining_analyses": 0,
         "log_entries_total": 0,
     }
     try:
-        metrics_file = getattr(metrics_mod, "METRICS_FILE", Path("metrics_log.json"))
+        metrics_file = getattr(metrics_mod, "METRICS_FILE", Path("metrics_log.jsonl"))
         lock = getattr(metrics_mod, "_lock", None)
 
         if not metrics_file.exists():
@@ -642,13 +739,11 @@ def get_metrics_summary() -> Dict[str, Any]:
 
         if lock:
             with lock:
-                with open(metrics_file, "r", encoding="utf-8") as f:
-                    entries = json.load(f)
+                entries = load_metrics_entries(metrics_file)
         else:
-            with open(metrics_file, "r", encoding="utf-8") as f:
-                entries = json.load(f)
+            entries = load_metrics_entries(metrics_file)
 
-        if not isinstance(entries, list) or not entries:
+        if not entries:
             return default_summary
 
         total_uploads = 0
@@ -659,6 +754,7 @@ def get_metrics_summary() -> Dict[str, Any]:
         quota_hit_count = 0
         examples_viewed_count = 0
         data_deletions = 0
+        process_mining_analyses = 0
         times = []
 
         for entry in entries:
@@ -685,6 +781,8 @@ def get_metrics_summary() -> Dict[str, Any]:
                 examples_viewed_count += 1
             elif event == "data_deleted":
                 data_deletions += 1
+            elif event == "process_mining_analyzed":
+                process_mining_analyses += 1
 
         total_attempts = total_successes + total_failures
         denom = total_attempts if total_attempts > 0 else total_questions
@@ -709,6 +807,7 @@ def get_metrics_summary() -> Dict[str, Any]:
             "quota_hit_count": quota_hit_count,
             "examples_viewed_count": examples_viewed_count,
             "data_deletions": data_deletions,
+            "process_mining_analyses": process_mining_analyses,
             "log_entries_total": len(entries),
         }
     except Exception:
@@ -716,11 +815,21 @@ def get_metrics_summary() -> Dict[str, Any]:
 
 
 @app.post("/api/analyze", response_model=AnalyzeResponse)
-def analyze_data(request: AnalyzeRequest) -> Any:
+def analyze_data(http_request: Request, request: AnalyzeRequest) -> Any:
     """
     Translates a plain-English question into Pandas code, runs AST safety verification,
     executes inside the isolated sandbox, and formats results & Recharts visualization data.
     """
+    if is_demo_mode():
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Live code execution is disabled in the public demo. "
+                "Explore the saved examples or switch to Event Log Analysis."
+            ),
+        )
+    enforce_rate_limit(http_request, "analyze", "RATE_LIMIT_ANALYZE_PER_HOUR", 30)
+
     start_time = time.time()
     try:
         log_event("question_asked", {
@@ -760,6 +869,28 @@ def analyze_data(request: AnalyzeRequest) -> Any:
             generated_code = ""
 
             # Stage 1: Generate Code using existing DataAnalystAgent
+            if not try_consume_gemini_call():
+                try:
+                    log_event("quota_exhausted", {
+                        "session_id": request.dataset_id
+                    })
+                except Exception:
+                    pass
+                return JSONResponse(
+                    status_code=200,
+                    content={
+                        "quota_exhausted": True,
+                        "message": (
+                            "Global daily AI analysis cap reached. "
+                            "Explore the saved examples below to see what this tool can do."
+                        ),
+                        "examples_available": True,
+                        "result": None,
+                        "chart": None,
+                        "explanation": None,
+                    }
+                )
+
             try:
                 agent = DataAnalystAgent()
                 generated_code = agent.generate_code(df, user_question)
@@ -932,7 +1063,7 @@ def analyze_data(request: AnalyzeRequest) -> Any:
                     result=res,
                     df=df,
                     question=user_question,
-                    use_gemini=True
+                    use_gemini=(not is_demo_mode()) and try_consume_gemini_call()
                 )
             except Exception as exp_err:
                 logger.warning("Explanation generation failed gracefully: %s", exp_err)
@@ -1026,22 +1157,39 @@ def _load_process_mining_csv(file_buffer: io.BytesIO) -> pd.DataFrame:
     raise ValueError("Failed to read CSV file due to unsupported file encoding.")
 
 
+def _get_process_mining_upload_limits() -> tuple[int, int]:
+    """
+    Returns (max_mb, max_bytes) for process-mining uploads.
+    Uses PROCESS_MINING_MAX_UPLOAD_MB when set in environment, otherwise defaults
+    to MAX_UPLOAD_SIZE_MB / MAX_UPLOAD_SIZE_BYTES (preserving existing monkeypatch tests).
+    """
+    raw_mb = (os.getenv("PROCESS_MINING_MAX_UPLOAD_MB", "") or "").strip()
+    if raw_mb:
+        try:
+            mb = max(1, int(raw_mb))
+            return mb, mb * 1024 * 1024
+        except ValueError:
+            pass
+    return MAX_UPLOAD_SIZE_MB, MAX_UPLOAD_SIZE_BYTES
+
+
 async def _read_and_load_process_mining_csv(request: Request, file: UploadFile) -> pd.DataFrame:
     """
-    Validates extension, enforces bounded 25 MiB streaming upload limit,
-    and parses an uploaded CSV into a pandas DataFrame for process mining.
+    Validates extension, enforces bounded streaming upload limit (PROCESS_MINING_MAX_UPLOAD_MB,
+    default 25 MiB), and parses an uploaded CSV into a pandas DataFrame for process mining.
     Always raises HTTP 4xx on invalid or malformed client input.
     """
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Only CSV files (.csv) are currently supported.")
 
+    pm_max_mb, pm_max_bytes = _get_process_mining_upload_limits()
     multipart_overhead_allowance = 64 * 1024  # 64 KiB allowance for multipart form framing
     content_length_header = request.headers.get("content-length")
     if content_length_header and content_length_header.isdigit():
-        if int(content_length_header) > (MAX_UPLOAD_SIZE_BYTES + multipart_overhead_allowance):
+        if int(content_length_header) > (pm_max_bytes + multipart_overhead_allowance):
             raise HTTPException(
                 status_code=413,
-                detail=f"File size exceeds the maximum allowed limit of {MAX_UPLOAD_SIZE_MB} MiB."
+                detail=f"File size exceeds the maximum allowed limit of {pm_max_mb} MiB."
             )
 
     buffer = io.BytesIO()
@@ -1053,10 +1201,10 @@ async def _read_and_load_process_mining_csv(request: Request, file: UploadFile) 
             if not chunk:
                 break
             total_bytes += len(chunk)
-            if total_bytes > MAX_UPLOAD_SIZE_BYTES:
+            if total_bytes > pm_max_bytes:
                 raise HTTPException(
                     status_code=413,
-                    detail=f"File size exceeds the maximum allowed limit of {MAX_UPLOAD_SIZE_MB} MiB."
+                    detail=f"File size exceeds the maximum allowed limit of {pm_max_mb} MiB."
                 )
             buffer.write(chunk)
 
@@ -1085,6 +1233,8 @@ async def analyze_process_mining(
     Statelessly analyzes an uploaded CSV event log using PM4Py process mining.
     Accepts optional multipart form column-name mappings for case_id, activity, and timestamp.
     """
+    enforce_rate_limit(request, "process_mining", "RATE_LIMIT_PROCESS_MINING_PER_HOUR", 15)
+    pm_start = time.monotonic()
     df = await _read_and_load_process_mining_csv(request, file)
 
     resolved_case_col = case_id.strip() if case_id and case_id.strip() else "case_id"
@@ -1122,4 +1272,13 @@ async def analyze_process_mining(
         raise HTTPException(status_code=400, detail=str(ve))
 
     insights = await run_in_threadpool(generate_process_insights, metrics)
+    try:
+        log_event("process_mining_analyzed", {
+            "total_cases": metrics["total_cases"],
+            "total_events": metrics["total_events"],
+            "insights_available": bool(insights.get("available")),
+            "duration_seconds": round(time.monotonic() - pm_start, 3),
+        })
+    except Exception:
+        pass
     return ProcessMiningAnalyzeResponse(**metrics, insights=insights)

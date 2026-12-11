@@ -82,4 +82,5 @@ yarn-error.log*
 
 # Product metrics log (contains usage data)
 metrics_log.json
+*.jsonl
 

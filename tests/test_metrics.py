@@ -4,6 +4,7 @@ tests/test_metrics.py
 Tests for lightweight product metrics logging and GET /api/metrics/summary endpoint.
 """
 
+import io
 import json
 from pathlib import Path
 import pytest
@@ -12,6 +13,20 @@ from fastapi.testclient import TestClient
 import backend.metrics as metrics_mod
 from backend.metrics import log_event
 from backend.main import app
+
+
+def _read_jsonl_entries(path: Path):
+    """Helper to parse valid JSON object lines from a JSONL metrics file."""
+    entries = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line_str = line.strip()
+        if not line_str:
+            continue
+        try:
+            entries.append(json.loads(line_str))
+        except json.JSONDecodeError:
+            continue
+    return entries
 
 
 @pytest.fixture
@@ -39,14 +54,12 @@ def cleanup_metrics():
 
 
 def test_log_event_creates_file_with_correct_structure():
-    """Call log_event and verify metrics_log.json is created with proper list structure and keys."""
+    """Call log_event and verify JSONL metrics file is created with valid JSON line and keys."""
     log_event("test_event", {"key": "value"})
 
     assert metrics_mod.METRICS_FILE.exists()
-    with open(metrics_mod.METRICS_FILE, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    data = _read_jsonl_entries(metrics_mod.METRICS_FILE)
 
-    assert isinstance(data, list)
     assert len(data) == 1
     entry = data[0]
     assert "timestamp" in entry
@@ -55,15 +68,13 @@ def test_log_event_creates_file_with_correct_structure():
 
 
 def test_log_event_appends_multiple_entries():
-    """Call log_event twice with different events and verify entries are appended."""
+    """Call log_event twice with different events and verify entries are appended as JSONL lines."""
     log_event("event_one", {"data_a": 123})
     log_event("event_two", {"data_b": 456})
 
     assert metrics_mod.METRICS_FILE.exists()
-    with open(metrics_mod.METRICS_FILE, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    data = _read_jsonl_entries(metrics_mod.METRICS_FILE)
 
-    assert isinstance(data, list)
     assert len(data) == 2
     events = [entry.get("event") for entry in data]
     assert "event_one" in events
@@ -71,7 +82,7 @@ def test_log_event_appends_multiple_entries():
 
 
 def test_log_event_never_raises_on_bad_json():
-    """Corrupt metrics_log.json with invalid JSON and verify log_event recovers without raising."""
+    """Corrupt metrics file with invalid JSON and verify log_event appends valid JSONL without raising."""
     with open(metrics_mod.METRICS_FILE, "w", encoding="utf-8") as f:
         f.write("{invalid-json-content;;;}")
 
@@ -79,10 +90,8 @@ def test_log_event_never_raises_on_bad_json():
     log_event("recovered_event", {"status": "ok"})
 
     assert metrics_mod.METRICS_FILE.exists()
-    with open(metrics_mod.METRICS_FILE, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    data = _read_jsonl_entries(metrics_mod.METRICS_FILE)
 
-    assert isinstance(data, list)
     assert len(data) == 1
     assert data[0].get("event") == "recovered_event"
 
@@ -149,5 +158,58 @@ def test_metrics_summary_endpoint_counts_correctly(client):
     assert data["quota_hit_count"] == 0
     assert data["examples_viewed_count"] == 0
     assert data["data_deletions"] == 0
+    assert data["process_mining_analyses"] == 0
     assert data["log_entries_total"] == 8
+
+
+def test_metrics_summary_reads_jsonl_and_skips_corrupt_lines(client):
+    """GET /api/metrics/summary aggregates JSONL lines, counts process_mining_analyzed, and skips corrupt lines."""
+    lines = [
+        json.dumps({"timestamp": "2026-12-11T10:00:00Z", "event": "dataset_uploaded", "is_sample": True}),
+        "{corrupt-line-ignored",
+        json.dumps({"timestamp": "2026-12-11T10:01:00Z", "event": "process_mining_analyzed", "total_cases": 6}),
+        json.dumps({"timestamp": "2026-12-11T10:02:00Z", "event": "process_mining_analyzed", "total_cases": 10}),
+    ]
+    metrics_mod.METRICS_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    response = client.get("/api/metrics/summary")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["sample_loads"] == 1
+    assert data["total_uploads"] == 0
+    assert data["process_mining_analyses"] == 2
+    assert data["log_entries_total"] == 3
+
+
+def test_process_mining_endpoint_logs_metrics_event(client, monkeypatch):
+    """POST /process-mining/analyze records a process_mining_analyzed event in JSONL metrics."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    from google import genai
+    monkeypatch.setattr(
+        genai,
+        "Client",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Network call forbidden in tests")),
+    )
+
+    csv_bytes = (
+        b"case_id,activity,timestamp\n"
+        b"C1,Submit,2026-01-01 10:00:00\n"
+        b"C1,Approve,2026-01-01 10:15:00\n"
+    )
+    res = client.post(
+        "/process-mining/analyze",
+        files={"file": ("pm_log.csv", io.BytesIO(csv_bytes), "text/csv")},
+    )
+    assert res.status_code == 200
+
+    assert metrics_mod.METRICS_FILE.exists()
+    entries = _read_jsonl_entries(metrics_mod.METRICS_FILE)
+    pm_events = [e for e in entries if e.get("event") == "process_mining_analyzed"]
+    assert len(pm_events) == 1
+    assert pm_events[0]["total_cases"] == 1
+    assert pm_events[0]["total_events"] == 2
+
+    summary = client.get("/api/metrics/summary").json()
+    assert summary["process_mining_analyses"] == 1
 

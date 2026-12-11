@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { AppMode, DatasetMetadata } from "@/types";
-import { deleteDataset } from "@/lib/api";
+import { deleteDataset, fetchHealthStatus } from "@/lib/api";
 import { Navbar } from "@/components/Navbar";
 import { LandingUpload } from "@/components/LandingUpload";
 import { DatasetSidebar } from "@/components/DatasetSidebar";
@@ -16,6 +16,22 @@ export default function Home() {
   const [initialQuestion, setInitialQuestion] = useState<string | undefined>();
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(() => {
+    const raw = (process.env.NEXT_PUBLIC_DEMO_MODE || "").trim().toLowerCase();
+    return raw === "true" || raw === "1" || raw === "yes";
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchHealthStatus().then((status) => {
+      if (!cancelled && status.ok) {
+        setIsDemoMode(status.demoMode);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleReset = async () => {
     if (isResetting) return;
@@ -57,6 +73,8 @@ export default function Home() {
               setDataset(meta);
               setInitialQuestion(question);
             }}
+            isDemoMode={isDemoMode}
+            onSwitchToProcessMining={() => setActiveMode("process-mining")}
           />
         ) : (
           <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
@@ -71,6 +89,8 @@ export default function Home() {
               dataset={dataset}
               initialQuestion={initialQuestion}
               onDeleteDataset={handleReset}
+              isDemoMode={isDemoMode}
+              onSwitchToProcessMining={() => setActiveMode("process-mining")}
             />
           </div>
         )}

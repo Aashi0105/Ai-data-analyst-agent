@@ -258,6 +258,38 @@ Two **SYNTHETIC** sample logs are included under `samples/` for testing and demo
 
 ---
 
+## Public demo mode
+
+To deploy a public demo safely without a host Docker daemon or unrestricted LLM usage, configure `DEMO_MODE=true` alongside rate limits and a global daily Gemini cap.
+
+### Behavior in demo mode
+- **Data Exploration (`DEMO_MODE=true`):** Custom CSV uploads (`POST /api/datasets/upload`) and live code generation/execution (`POST /api/analyze`) return HTTP `403`. Loading the built-in sample dataset (`POST /api/datasets/sample`) and viewing pre-calculated examples (`GET /api/examples`) remain enabled without outbound Gemini calls.
+- **Event Log Analysis (`POST /process-mining/analyze`):** Remains enabled (stateless PM4Py analysis) with an IP rate limit, upload size cap, and fallback to `"insights unavailable"` if `GEMINI_DAILY_CAP` is reached.
+- **Health & Frontend:** `GET /api/health` includes `"demo_mode": true` and omits `datasets_in_memory` in demo mode. The frontend disables custom uploads and live question submission while keeping saved examples and Event Log Analysis interactive.
+
+### Environment variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DEMO_MODE` | unset (off) | Strictly enabled only by `"true"`, `"1"`, or `"yes"` (case-insensitive). |
+| `NEXT_PUBLIC_DEMO_MODE` | unset (off) | Optional build/runtime frontend flag (`"true"`, `"1"`, `"yes"`) before `/api/health` responds. |
+| `GEMINI_DAILY_CAP` | `0` (unlimited) | Global UTC daily cap on outbound Gemini calls across Data Exploration and Process Mining (e.g., set `100` for a public demo). |
+| `RATE_LIMIT_UPLOAD_PER_HOUR` | `10` | Per-IP hourly limit for `POST /api/datasets/upload` when `DEMO_MODE` is off (`0` disables). |
+| `RATE_LIMIT_SAMPLE_PER_HOUR` | `30` | Per-IP hourly limit for `POST /api/datasets/sample` (`0` disables). |
+| `RATE_LIMIT_ANALYZE_PER_HOUR` | `30` | Per-IP hourly limit for `POST /api/analyze` when `DEMO_MODE` is off (`0` disables). |
+| `RATE_LIMIT_PROCESS_MINING_PER_HOUR` | `15` | Per-IP hourly limit for `POST /process-mining/analyze` (`0` disables). |
+| `PROCESS_MINING_MAX_UPLOAD_MB` | `25` | Max CSV upload size (in MiB, minimum `1`) for `POST /process-mining/analyze`. |
+| `METRICS_ADMIN_TOKEN` | unset | Required via `Authorization: Bearer <token>` or `X-Admin-Token` header on `GET /api/metrics/summary`. Fails closed (`403`) in `DEMO_MODE` if unset. |
+| `METRICS_LOG_FILE` | `metrics_log.jsonl` | Path to append-only JSON Lines telemetry file (`GET /api/metrics/summary` also reads legacy JSON-array logs). |
+| `METRICS_LOG_STDOUT` | `"true"` | Emits structured JSON metrics events to stdout (`"true"`, `"1"`, or `"yes"`). |
+| `TRUST_PROXY_HEADERS` | `"false"` | Set `"true"` behind a reverse proxy to derive client IP from `X-Forwarded-For`. |
+| `TRUST_PROXY_HOPS` | `1` | Number of trusted hops from the **right** of `X-Forwarded-For` (e.g., `1` reads the rightmost proxy-appended IP, ignoring client-spoofed leftmost entries). |
+
+### Single-worker caveat
+The IP rate limiter (1-hour sliding window, bounded to `10,000` tracked `(endpoint, ip)` entries) and the `GEMINI_DAILY_CAP` counter live in Python process memory. Deploy with a single worker (`uvicorn backend.main:app --workers 1`); multi-worker or multi-instance deployments maintain separate per-process counters unless backed by a shared store such as Redis.
+
+---
+
 ## License
 
 This project is licensed under the terms of the [MIT License](LICENSE).
