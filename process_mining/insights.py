@@ -26,6 +26,12 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+try:
+    from backend.rate_limit import try_consume_gemini_call
+except ImportError:
+    def try_consume_gemini_call() -> bool:  # type: ignore[misc]
+        return True
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 10.0
@@ -614,6 +620,12 @@ def generate_process_insights(
             break
 
         effective_timeout = min(attempt_timeout_seconds, remaining)
+
+        if not try_consume_gemini_call():
+            cap_msg = "Global daily Gemini call cap reached."
+            logger.warning("Process mining insights skipped: %s", cap_msg)
+            last_errors.append(cap_msg)
+            break
 
         try:
             raw_text = _call_gemini_for_insights(
