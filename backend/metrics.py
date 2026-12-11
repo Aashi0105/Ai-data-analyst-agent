@@ -6,14 +6,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
-_DEFAULT_METRICS_PATH = os.getenv("METRICS_LOG_FILE", "metrics_log.jsonl").strip()
+_DEFAULT_METRICS_PATH = (os.getenv("METRICS_LOG_FILE", "metrics_log.jsonl") or "metrics_log.jsonl").strip()
 METRICS_FILE = Path(_DEFAULT_METRICS_PATH) if _DEFAULT_METRICS_PATH else Path("metrics_log.jsonl")
 _lock = threading.Lock()
 _logger = logging.getLogger("product_metrics")
 
 
 def _stdout_logging_enabled() -> bool:
-    return os.getenv("METRICS_LOG_STDOUT", "true").strip().lower() in ("true", "1", "yes")
+    return (os.getenv("METRICS_LOG_STDOUT", "true") or "true").strip().lower() in ("true", "1", "yes")
 
 
 def _disk_logging_enabled() -> bool:

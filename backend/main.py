@@ -690,7 +690,7 @@ def get_saved_examples() -> List[Dict[str, Any]]:
 
 def _verify_metrics_admin_access(request: Request) -> None:
     """Enforces METRICS_ADMIN_TOKEN via Bearer/X-Admin-Token and fails closed in DEMO_MODE without a token."""
-    expected_token = os.getenv("METRICS_ADMIN_TOKEN", "").strip()
+    expected_token = (os.getenv("METRICS_ADMIN_TOKEN", "") or "").strip()
     if not expected_token:
         if is_demo_mode():
             raise HTTPException(
@@ -1163,7 +1163,7 @@ def _get_process_mining_upload_limits() -> tuple[int, int]:
     Uses PROCESS_MINING_MAX_UPLOAD_MB when set in environment, otherwise defaults
     to MAX_UPLOAD_SIZE_MB / MAX_UPLOAD_SIZE_BYTES (preserving existing monkeypatch tests).
     """
-    raw_mb = os.getenv("PROCESS_MINING_MAX_UPLOAD_MB", "").strip()
+    raw_mb = (os.getenv("PROCESS_MINING_MAX_UPLOAD_MB", "") or "").strip()
     if raw_mb:
         try:
             mb = max(1, int(raw_mb))

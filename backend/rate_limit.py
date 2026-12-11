@@ -25,7 +25,7 @@ DEFAULT_MAX_TRACKED_IPS = 10_000
 
 def is_demo_mode() -> bool:
     """Strictly enables demo mode only when DEMO_MODE is 'true', '1', or 'yes'."""
-    return os.getenv("DEMO_MODE", "").strip().lower() in ("true", "1", "yes")
+    return (os.getenv("DEMO_MODE", "") or "").strip().lower() in ("true", "1", "yes")
 
 
 def _is_truthy(val: str) -> bool:
@@ -33,7 +33,7 @@ def _is_truthy(val: str) -> bool:
 
 
 def _parse_non_negative_int(env_name: str, default: int) -> int:
-    raw = os.getenv(env_name, "").strip()
+    raw = (os.getenv(env_name, "") or "").strip()
     if not raw:
         return default
     try:
@@ -50,7 +50,7 @@ def get_client_ip(request: Request) -> str:
     hops from the right (default 1) to prevent client header spoofing.
     """
     direct_ip = request.client.host if (request.client and request.client.host) else "unknown"
-    if not _is_truthy(os.getenv("TRUST_PROXY_HEADERS", "false")):
+    if not _is_truthy(os.getenv("TRUST_PROXY_HEADERS", "false") or "false"):
         return direct_ip
 
     hops = max(1, _parse_non_negative_int("TRUST_PROXY_HOPS", 1))
