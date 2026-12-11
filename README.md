@@ -1,6 +1,6 @@
 # AI Data Analyst Agent
 
-[![Python Test Suite](https://github.com/Aashi0105/Ai-data-analyst-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Aashi0105/Ai-data-analyst-agent/actions/workflows/ci.yml)
+[![CI](https://github.com/Aashi0105/Ai-data-analyst-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Aashi0105/Ai-data-analyst-agent/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12-blue.svg)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
